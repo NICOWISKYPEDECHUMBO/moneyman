@@ -1,0 +1,1393 @@
+<!DOCTYPE html>
+<html lang="pt-BR">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no">
+    <title>Streets of PDF - Turbo Edition</title>
+    <style>
+        @import url('https://fonts.googleapis.com/css2?family=Press+Start+2P&display=swap');
+
+        body {
+            margin: 0;
+            padding: 0;
+            background-color: #050505;
+            color: white;
+            font-family: 'Press Start 2P', monospace;
+            overflow: hidden;
+            touch-action: none;
+            display: flex;
+            flex-direction: column;
+            align-items: center;
+            justify-content: center;
+            height: 100vh;
+            user-select: none;
+        }
+
+        #game-container {
+            position: relative;
+            box-shadow: 0 0 30px rgba(0,0,0,0.9);
+            border: 4px solid #222;
+            cursor: crosshair;
+        }
+
+        canvas {
+            display: block;
+            background: #000;
+            image-rendering: pixelated;
+        }
+
+        #ui-layer {
+            position: absolute;
+            top: 0;
+            left: 0;
+            width: 100%;
+            height: 100%;
+            pointer-events: none;
+            display: flex;
+            flex-direction: column;
+            justify-content: space-between;
+        }
+
+        .hud {
+            padding: 15px;
+            display: flex;
+            gap: 20px;
+            align-items: flex-start;
+            text-shadow: 2px 2px 0 #000;
+            background: linear-gradient(to bottom, rgba(0,0,0,0.8), transparent);
+            pointer-events: auto; /* Permite clicar nos botões do HUD */
+        }
+
+        .life-bar-container {
+            display: flex;
+            align-items: center;
+            gap: 10px;
+        }
+
+        .life-bar {
+            width: 200px;
+            height: 15px;
+            background: #444;
+            border: 3px solid #fff;
+            transform: skewX(-20deg);
+            overflow: hidden;
+        }
+
+        .life-fill {
+            width: 100%;
+            height: 100%;
+            background: linear-gradient(to bottom, #ffeb3b, #fbc02d);
+        }
+
+        .kill-counter {
+            display: flex;
+            flex-direction: column;
+            align-items: center;
+            gap: 5px;
+            color: #ff0055;
+            font-size: 12px;
+        }
+
+        #kill-count {
+            font-size: 18px;
+            color: #fff;
+        }
+
+        .btn-reset {
+            background: #d50000;
+            border: 1px solid #ff5252;
+            color: white;
+            font-size: 8px;
+            padding: 4px;
+            cursor: pointer;
+            font-family: inherit;
+        }
+
+        #controls-panel {
+            pointer-events: auto;
+            position: absolute;
+            top: 15px;
+            right: 15px;
+            display: flex;
+            flex-direction: column;
+            gap: 8px;
+            align-items: flex-end;
+        }
+
+        button, label {
+            background: #222;
+            border: 2px solid #555;
+            color: #ddd;
+            font-family: 'Press Start 2P', monospace;
+            font-size: 10px;
+            padding: 10px;
+            cursor: pointer;
+            text-transform: uppercase;
+            box-shadow: 4px 4px 0 #000;
+            transition: transform 0.1s;
+        }
+
+        button:active, label:active {
+            transform: translate(2px, 2px);
+            box-shadow: 2px 2px 0 #000;
+        }
+
+        input[type="file"] { display: none; }
+
+        /* Efeitos de tela */
+        .scanlines {
+            position: absolute;
+            top: 0; left: 0; right: 0; bottom: 0;
+            background: linear-gradient(to bottom, rgba(255,255,255,0), rgba(255,255,255,0) 50%, rgba(0,0,0,0.2) 50%, rgba(0,0,0,0.2));
+            background-size: 100% 4px;
+            pointer-events: none;
+            z-index: 11;
+            opacity: 0.7;
+        }
+
+        @media (max-width: 800px) {
+            #game-container { width: 100vw; height: 100vh; border: none; }
+            canvas { width: 100%; height: 100%; }
+        }
+    </style>
+</head>
+<body>
+
+    <div id="game-container">
+        <canvas id="gameCanvas" width="800" height="450"></canvas>
+        <div class="scanlines"></div>
+
+        <div id="ui-layer">
+            <div class="hud">
+                <div class="life-bar-container">
+                    <span style="color: #ffeb3b">HERO</span>
+                    <div class="life-bar"><div class="life-fill"></div></div>
+                </div>
+                
+                <div class="kill-counter">
+                    <span>KILLS</span>
+                    <span id="kill-count">0</span>
+                    <button class="btn-reset" onclick="resetKills()">RESET</button>
+                </div>
+
+                <div style="flex-grow: 1; text-align: right; color: #fff;">SCORE: <span id="score" style="color: #00e676">0</span></div>
+            </div>
+
+            <div id="controls-panel">
+                <label for="pdf-upload">📁 Add PDFs</label>
+                <input type="file" id="pdf-upload" multiple accept=".pdf">
+                
+                <button onclick="saveGame()">💾 Save JSON</button>
+                <label for="json-upload">📂 Load JSON</label>
+                <input type="file" id="json-upload" accept=".json">
+            </div>
+        </div>
+    </div>
+
+    <script>
+        /*
+          Ponte de compatibilidade com o painel principal (iframe):
+          - parent.postMessage({type:'spawn', label:'NOME_PDF'})
+          - parent.postMessage({type:'reset'})
+        */
+
+        const canvas = document.getElementById('gameCanvas');
+        const ctx = canvas.getContext('2d');
+        
+        // --- CONFIGURAÇÕES DO MUNDO ---
+        const WORLD_WIDTH = 2500; // Cenário bem maior
+        const GRAVITY = 0.8;
+        const GROUND_Y_MIN = 260; 
+        const GROUND_Y_MAX = 440;
+        
+        let killCount = 0;
+        let cameraX = 0;
+
+        
+        // --- SPRITES (PIXEL SVG + VARIAÇÕES) ---
+        // (Ataque do PLAYER fica INTACTO. Aqui é só idle/walk e variedade de roupas.)
+
+        function svgToImg(svg) {
+            const img = new Image();
+            img.src = "data:image/svg+xml;utf8," + encodeURIComponent(svg);
+            return img;
+        }
+
+        // --- PLAYER (melhor detalhado + caminhada com 2 frames) ---
+        const playerIdleSvg = `
+        <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 40 70" shape-rendering="crispEdges">
+            <ellipse cx="20" cy="65" rx="15" ry="5" fill="rgba(0,0,0,0.35)"/>
+            <!-- Pernas -->
+            <rect x="10" y="40" width="9" height="23" fill="#1a237e"/>
+            <rect x="21" y="40" width="9" height="23" fill="#1a237e"/>
+            <rect x="9"  y="61" width="11" height="5" fill="#111"/>
+            <rect x="20" y="61" width="11" height="5" fill="#111"/>
+            <!-- Cinto -->
+            <rect x="9" y="38" width="22" height="3" fill="#3e2723"/>
+            <rect x="18" y="38" width="4" height="3" fill="#fbc02d"/>
+            <!-- Tronco (ombros mais largos) -->
+            <rect x="7" y="16" width="26" height="22" fill="#ffffff"/>
+            <rect x="9" y="16" width="22" height="10" fill="#e0e0e0"/>
+            <rect x="7" y="24" width="26" height="2" fill="#cfcfcf"/>
+            <!-- Braços (luvas) -->
+            <rect x="2" y="18" width="8" height="18" fill="#ffccbc"/>
+            <rect x="30" y="18" width="8" height="18" fill="#ffccbc"/>
+            <rect x="2" y="33" width="8" height="7" fill="#d50000"/>
+            <rect x="30" y="33" width="8" height="7" fill="#d50000"/>
+            <!-- Cabeça -->
+            <rect x="12" y="2" width="16" height="14" fill="#ffccbc"/>
+            <!-- Bandana + cabelo -->
+            <rect x="12" y="0" width="16" height="4" fill="#d50000"/>
+            <rect x="32" y="2" width="6" height="4" fill="#d50000"/>
+            <rect x="12" y="4" width="16" height="2" fill="#5d4037"/>
+            <!-- Olhos -->
+            <rect x="15" y="8" width="3" height="2" fill="#111"/>
+            <rect x="22" y="8" width="3" height="2" fill="#111"/>
+        </svg>`;
+
+        function makePlayerWalkSvg(frame) {
+            // frame 0 = perna esquerda pra frente; frame 1 = direita pra frente
+            const lf = frame === 0 ? 2 : 0;
+            const rf = frame === 1 ? 2 : 0;
+            const armL = frame === 0 ? 1 : -1;
+            const armR = frame === 1 ? 1 : -1;
+
+            return `
+            <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 40 70" shape-rendering="crispEdges">
+                <ellipse cx="20" cy="65" rx="15" ry="5" fill="rgba(0,0,0,0.35)"/>
+                <!-- Pernas (alternando) -->
+                <rect x="${10+lf}" y="40" width="9" height="23" fill="#1a237e"/>
+                <rect x="${21-rf}" y="40" width="9" height="23" fill="#1a237e"/>
+                <rect x="${9+lf}"  y="61" width="11" height="5" fill="#111"/>
+                <rect x="${20-rf}" y="61" width="11" height="5" fill="#111"/>
+                <!-- Cinto -->
+                <rect x="9" y="38" width="22" height="3" fill="#3e2723"/>
+                <rect x="18" y="38" width="4" height="3" fill="#fbc02d"/>
+                <!-- Tronco -->
+                <rect x="7" y="16" width="26" height="22" fill="#ffffff"/>
+                <rect x="9" y="16" width="22" height="10" fill="#e0e0e0"/>
+                <rect x="7" y="24" width="26" height="2" fill="#cfcfcf"/>
+                <!-- Braços (balanço) -->
+                <rect x="${2+armL}" y="18" width="8" height="18" fill="#ffccbc"/>
+                <rect x="${30+armR}" y="18" width="8" height="18" fill="#ffccbc"/>
+                <rect x="${2+armL}" y="33" width="8" height="7" fill="#d50000"/>
+                <rect x="${30+armR}" y="33" width="8" height="7" fill="#d50000"/>
+                <!-- Cabeça -->
+                <rect x="12" y="2" width="16" height="14" fill="#ffccbc"/>
+                <rect x="12" y="0" width="16" height="4" fill="#d50000"/>
+                <rect x="32" y="2" width="6" height="4" fill="#d50000"/>
+                <rect x="12" y="4" width="16" height="2" fill="#5d4037"/>
+                <rect x="15" y="8" width="3" height="2" fill="#111"/>
+                <rect x="22" y="8" width="3" height="2" fill="#111"/>
+            </svg>`;
+        }
+
+        const playerSprites = {
+            idle: svgToImg(playerIdleSvg),
+            walk: [svgToImg(makePlayerWalkSvg(0)), svgToImg(makePlayerWalkSvg(1))]
+        };
+
+        
+        // --- ENEMIES (variedade infinita: roupas + cabelos + peles + tipos) ---
+        // "Infinita" aqui = gerado proceduralmente por seed (milhões de combinações), e mantém o visual no Save/Load.
+
+        function fnv1a32(str) {
+            let h = 0x811c9dc5;
+            for (let i = 0; i < str.length; i++) {
+                h ^= str.charCodeAt(i);
+                h = Math.imul(h, 0x01000193);
+            }
+            return h >>> 0;
+        }
+        function mulberry32(a) {
+            return function() {
+                let t = a += 0x6D2B79F5;
+                t = Math.imul(t ^ (t >>> 15), t | 1);
+                t ^= t + Math.imul(t ^ (t >>> 7), t | 61);
+                return ((t ^ (t >>> 14)) >>> 0) / 4294967296;
+            };
+        }
+        function pick(rng, arr) { return arr[Math.floor(rng() * arr.length)]; }
+        function clamp(v, a, b) { return Math.max(a, Math.min(b, v)); }
+        function hsl(h, s, l) { return `hsl(${Math.round(h)}, ${Math.round(s)}%, ${Math.round(l)}%)`; }
+
+        const SKIN_BASE = ["#ffdbac","#f1c27d","#e0ac69","#c68642","#8d5524","#f6d7c3","#ffd1dc","#ffe0b2","#ffccbc","#d7a982"];
+        const HAIR_BASE = ["#0b0b0b","#1a1a1a","#2b1b10","#3e2723","#4e342e","#6d4c41","#7b5e57","#8d6e63","#b71c1c","#5e35b1","#1b5e20","#0d47a1","#f57f17"];
+        const ACCENTS   = ["#00e676","#ff0055","#ffeb3b","#00e5ff","#ff6d00","#76ff03","#ffffff","#ff5252","#7c4dff"];
+
+        function jitterHex(hex, rng, amount=16) {
+            // hex "#rrggbb" -> leve variação (não precisa ser perfeito, só não ficar tudo igual)
+            const n = parseInt(hex.slice(1), 16);
+            let r = (n >> 16) & 255;
+            let g = (n >> 8) & 255;
+            let b = n & 255;
+            r = clamp(r + Math.floor((rng() - 0.5) * amount), 0, 255);
+            g = clamp(g + Math.floor((rng() - 0.5) * amount), 0, 255);
+            b = clamp(b + Math.floor((rng() - 0.5) * amount), 0, 255);
+            return "#" + ((1<<24) + (r<<16) + (g<<8) + b).toString(16).slice(1);
+        }
+
+        function makeEnemyAppearance(seedStr) {
+            const seed = (typeof seedStr === 'number' && isFinite(seedStr)) ? (seedStr >>> 0) : fnv1a32(String(seedStr));
+            const rng = mulberry32(seed);
+
+            // Tipos (inclui mulheres e crianças)
+            const kindRoll = rng();
+            const age = (kindRoll < 0.12) ? "child" : "adult";
+            const gender = (age === "child")
+                ? pick(rng, ["boy","girl","kid"])
+                : pick(rng, ["man","woman","person"]);
+
+            const skin = jitterHex(pick(rng, SKIN_BASE), rng, 22);
+            const hair = jitterHex(pick(rng, HAIR_BASE), rng, 26);
+            const accent = pick(rng, ACCENTS);
+
+            // Cores de roupa (procedural, quase infinito)
+            const topHue = rng()*360;
+            const botHue = (topHue + 120 + rng()*120) % 360;
+            const top = hsl(topHue, 45 + rng()*35, 22 + rng()*25);
+            const pants = hsl(botHue, 35 + rng()*35, 12 + rng()*22);
+            const shoes = hsl((botHue + 10 + rng()*40)%360, 15 + rng()*15, 8 + rng()*12);
+
+            const hairStyle = pick(rng, [
+                "bald","buzz","short","fringe","curly","afro","long","ponytail","pigtails","cap","beanie"
+            ]);
+
+            // Outfit: mistura pra não virar "uniforme"
+            const outfit = (age === "child")
+                ? pick(rng, ["tshirt","hoodie","overalls","school","dress_kid"])
+                : pick(rng, ["jacket","hoodie","tshirt","suit","tactical","dress","tracksuit","lab","poncho"]);
+
+            const mask = rng() < 0.22;
+            const glasses = rng() < 0.18;
+            const backpack = (age === "child") && (rng() < 0.45);
+
+            // Escala (criança menor)
+            const scale = (age === "child") ? (0.78 + rng()*0.06) : (0.98 + rng()*0.06);
+
+            return {
+                seed, age, gender,
+                skin, hair, hairStyle,
+                top, pants, shoes,
+                outfit, accent,
+                mask, glasses, backpack,
+                // detalhes extras
+                stripe: rng() < 0.35,
+                logo: rng() < 0.45
+            };
+        }
+
+        function hairSnippet(p) {
+            const c = p.hair;
+            switch (p.hairStyle) {
+                case "bald":
+                    return ``;
+                case "buzz":
+                    return `<rect x="12" y="2" width="16" height="4" fill="${c}"/>
+                            <rect x="12" y="6" width="2" height="6" fill="${c}"/>
+                            <rect x="26" y="6" width="2" height="6" fill="${c}"/>`;
+                case "short":
+                    return `<rect x="11" y="1" width="18" height="5" fill="${c}"/>
+                            <rect x="10" y="4" width="2" height="8" fill="${c}"/>
+                            <rect x="28" y="4" width="2" height="8" fill="${c}"/>`;
+                case "fringe":
+                    return `<rect x="11" y="1" width="18" height="5" fill="${c}"/>
+                            <rect x="12" y="6" width="16" height="2" fill="${c}"/>
+                            <rect x="10" y="4" width="2" height="8" fill="${c}"/>
+                            <rect x="28" y="4" width="2" height="8" fill="${c}"/>`;
+                case "curly":
+                    return `<rect x="10" y="0" width="20" height="6" fill="${c}"/>
+                            <rect x="9" y="2" width="2" height="8" fill="${c}"/>
+                            <rect x="29" y="2" width="2" height="8" fill="${c}"/>
+                            <rect x="12" y="6" width="2" height="2" fill="${c}"/>
+                            <rect x="26" y="6" width="2" height="2" fill="${c}"/>`;
+                case "afro":
+                    return `<rect x="9" y="0" width="22" height="8" fill="${c}"/>
+                            <rect x="8" y="2" width="2" height="8" fill="${c}"/>
+                            <rect x="30" y="2" width="2" height="8" fill="${c}"/>`;
+                case "long":
+                    return `<rect x="11" y="1" width="18" height="6" fill="${c}"/>
+                            <rect x="10" y="6" width="2" height="18" fill="${c}"/>
+                            <rect x="28" y="6" width="2" height="18" fill="${c}"/>
+                            <rect x="12" y="7" width="16" height="3" fill="${c}" opacity="0.9"/>`;
+                case "ponytail":
+                    return `<rect x="11" y="1" width="18" height="6" fill="${c}"/>
+                            <rect x="28" y="7" width="6" height="10" fill="${c}"/>
+                            <rect x="30" y="15" width="4" height="8" fill="${c}"/>`;
+                case "pigtails":
+                    return `<rect x="11" y="1" width="18" height="6" fill="${c}"/>
+                            <rect x="8"  y="8" width="4" height="10" fill="${c}"/>
+                            <rect x="28" y="8" width="4" height="10" fill="${c}"/>`;
+                case "cap":
+                    return `<rect x="11" y="2" width="18" height="4" fill="${c}"/>
+                            <rect x="10" y="6" width="20" height="2" fill="${c}"/>
+                            <rect x="26" y="8" width="10" height="2" fill="${c}"/>`;
+                case "beanie":
+                default:
+                    return `<rect x="11" y="1" width="18" height="7" fill="${c}"/>
+                            <rect x="18" y="0" width="4" height="1" fill="${p.accent}"/>`;
+            }
+        }
+
+        function outfitSnippet(p) {
+            // torso + extras baseados no outfit
+            const a = p.accent;
+            const top = p.top;
+            const skin = p.skin;
+            const stripe = p.stripe;
+            const logo = p.logo;
+
+            // padrão: jaqueta/roupa básica
+            let torso = `
+                <rect x="7" y="16" width="26" height="22" fill="${top}"/>
+                ${stripe ? `<rect x="7" y="20" width="26" height="3" fill="${a}" opacity="0.85"/>` : ``}
+                ${logo ? `<rect x="17" y="26" width="6" height="6" fill="${a}" opacity="0.9"/>` : ``}
+                <rect x="16" y="18" width="8" height="20" fill="${skin}" opacity="0.20"/>
+            `;
+
+            if (p.outfit === "suit") {
+                torso = `
+                    <rect x="7" y="16" width="26" height="22" fill="${top}"/>
+                    <rect x="18" y="16" width="4" height="22" fill="#111" opacity="0.7"/>
+                    <rect x="16" y="18" width="8" height="20" fill="${skin}" opacity="0.12"/>
+                    <rect x="16" y="22" width="8" height="6" fill="${a}" opacity="0.85"/>
+                `;
+            } else if (p.outfit === "tactical") {
+                torso = `
+                    <rect x="7" y="16" width="26" height="22" fill="${top}"/>
+                    <rect x="9" y="18" width="22" height="6" fill="#111" opacity="0.35"/>
+                    <rect x="9" y="26" width="8" height="6" fill="#111" opacity="0.35"/>
+                    <rect x="23" y="26" width="8" height="6" fill="#111" opacity="0.35"/>
+                    <rect x="18" y="16" width="4" height="22" fill="${a}" opacity="0.55"/>
+                `;
+            } else if (p.outfit === "lab") {
+                torso = `
+                    <rect x="7" y="16" width="26" height="22" fill="#f5f5f5"/>
+                    <rect x="7" y="16" width="26" height="4" fill="${a}" opacity="0.6"/>
+                    <rect x="11" y="24" width="18" height="2" fill="#cfd8dc"/>
+                    <rect x="25" y="26" width="6" height="10" fill="#e0e0e0"/>
+                `;
+            } else if (p.outfit === "tracksuit") {
+                torso = `
+                    <rect x="7" y="16" width="26" height="22" fill="${top}"/>
+                    <rect x="7" y="16" width="4" height="22" fill="${a}" opacity="0.85"/>
+                    <rect x="29" y="16" width="4" height="22" fill="${a}" opacity="0.85"/>
+                `;
+            } else if (p.outfit === "dress" || p.outfit === "dress_kid") {
+                torso = `
+                    <rect x="10" y="16" width="20" height="10" fill="${top}"/>
+                    <rect x="8" y="26" width="24" height="16" fill="${top}"/>
+                    <rect x="8" y="26" width="24" height="3" fill="${a}" opacity="0.8"/>
+                `;
+            } else if (p.outfit === "overalls") {
+                torso = `
+                    <rect x="7" y="16" width="26" height="22" fill="${top}"/>
+                    <rect x="12" y="16" width="4" height="10" fill="${a}" opacity="0.9"/>
+                    <rect x="24" y="16" width="4" height="10" fill="${a}" opacity="0.9"/>
+                    <rect x="14" y="24" width="12" height="12" fill="#111" opacity="0.22"/>
+                `;
+            } else if (p.outfit === "school") {
+                torso = `
+                    <rect x="7" y="16" width="26" height="22" fill="${top}"/>
+                    <rect x="7" y="16" width="26" height="4" fill="#fff" opacity="0.65"/>
+                    <rect x="16" y="20" width="8" height="4" fill="${a}" opacity="0.85"/>
+                    <rect x="15" y="24" width="10" height="2" fill="#fff" opacity="0.75"/>
+                `;
+            } else if (p.outfit === "poncho") {
+                torso = `
+                    <rect x="6" y="16" width="28" height="24" fill="${top}"/>
+                    <rect x="8" y="18" width="24" height="3" fill="${a}" opacity="0.85"/>
+                    <rect x="12" y="30" width="16" height="2" fill="#111" opacity="0.25"/>
+                `;
+            }
+
+            return torso;
+        }
+
+        function accessorySnippet(p) {
+            const acc = [];
+            if (p.glasses) {
+                acc.push(`<rect x="14" y="10" width="5" height="3" fill="#111"/>
+                          <rect x="21" y="10" width="5" height="3" fill="#111"/>
+                          <rect x="19" y="11" width="2" height="1" fill="#111"/>`);
+            }
+            if (p.mask) {
+                acc.push(`<rect x="13" y="13" width="14" height="4" fill="#111"/>
+                          <rect x="13" y="15" width="14" height="2" fill="${p.accent}"/>`);
+            } else {
+                acc.push(`<rect x="18" y="14" width="4" height="2" fill="#111"/>`);
+            }
+            if (p.backpack) {
+                acc.push(`<rect x="5" y="22" width="6" height="14" fill="#111" opacity="0.35"/>
+                          <rect x="29" y="22" width="6" height="14" fill="#111" opacity="0.35"/>`);
+            }
+            return acc.join("\n");
+        }
+
+        function makeEnemySvg(p, frame) {
+            // frame: 0 idle, 1 walkA, 2 walkB
+            const step = (frame === 1) ? 1 : (frame === 2 ? -1 : 0);
+            const legL = step > 0 ? 2 : 0;
+            const legR = step < 0 ? 2 : 0;
+            const armL = step > 0 ? -1 : 1;
+            const armR = step < 0 ? -1 : 1;
+
+            // Criança: cabeça levemente maior e corpo um pouco mais curto (dentro do mesmo viewBox)
+            const headH = (p.age === "child") ? 15 : 14;
+            const headY = 4;
+            const headX = 12;
+
+            // Pernas mais curtas pra child (só visual)
+            const legY = 40;
+            const legH = (p.age === "child") ? 18 : 22;
+
+            // Para dress: "pernas" menores e saia no meio
+            const isDress = (p.outfit === "dress" || p.outfit === "dress_kid");
+            const pantsColor = isDress ? p.top : p.pants;
+
+            return `
+            <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 40 70" shape-rendering="crispEdges">
+                <ellipse cx="20" cy="65" rx="15" ry="5" fill="rgba(0,0,0,0.35)"/>
+
+                <!-- Pernas -->
+                <rect x="${10+legL}" y="${legY}" width="8" height="${legH}" fill="${pantsColor}"/>
+                <rect x="${22-legR}" y="${legY}" width="8" height="${legH}" fill="${pantsColor}"/>
+                <rect x="${9+legL}"  y="${60 - (p.age==="child"?2:0)}" width="10" height="6" fill="${p.shoes}"/>
+                <rect x="${21-legR}" y="${60 - (p.age==="child"?2:0)}" width="10" height="6" fill="${p.shoes}"/>
+
+                <!-- Cinto / faixa -->
+                <rect x="9" y="38" width="22" height="3" fill="#000" opacity="0.6"/>
+                <rect x="18" y="38" width="4" height="3" fill="${p.accent}" opacity="0.9"/>
+
+                <!-- Tronco / roupa -->
+                ${outfitSnippet(p)}
+
+                <!-- Braços -->
+                <rect x="${2+armL}" y="18" width="8" height="18" fill="${p.skin}"/>
+                <rect x="${30+armR}" y="18" width="8" height="18" fill="${p.skin}"/>
+                <!-- Luvas/pulsos -->
+                <rect x="${2+armL}" y="33" width="8" height="7" fill="${p.accent}"/>
+                <rect x="${30+armR}" y="33" width="8" height="7" fill="${p.accent}"/>
+
+                <!-- Cabeça -->
+                <rect x="${headX}" y="${headY}" width="16" height="${headH}" fill="${p.skin}"/>
+                <!-- Cabelo -->
+                ${hairSnippet(p)}
+                <!-- Acessórios (óculos/máscara etc) -->
+                ${accessorySnippet(p)}
+
+                <!-- "Chip" neon (marca do PDF) -->
+                <rect x="18" y="-5" width="4" height="10" fill="${p.accent}"/>
+            </svg>`;
+        }
+
+        // Cache: sprites por seed (para não recriar imagem toda hora)
+        const enemySpriteCache = new Map();
+        function getEnemySprites(appearance) {
+            const key = String(appearance.seed);
+            if (enemySpriteCache.has(key)) return enemySpriteCache.get(key);
+
+            const pack = {
+                idle: svgToImg(makeEnemySvg(appearance, 0)),
+                walk: [svgToImg(makeEnemySvg(appearance, 1)), svgToImg(makeEnemySvg(appearance, 2))]
+            };
+            enemySpriteCache.set(key, pack);
+            return pack;
+        }
+
+
+// --- CLASSES ---
+
+        class Entity {
+            constructor(x, z, name) {
+                this.x = x;
+                this.y = 0; 
+                this.z = z;
+                this.w = 40;
+                this.h = 80;
+                this.name = name;
+                this.state = 'IDLE'; 
+                this.facing = 1; 
+                this.hp = 100;
+                this.maxHp = 100;
+            }
+
+            getScreenY() {
+                return this.z + this.y;
+            }
+
+            containsPoint(worldX, worldY) {
+                const sx = this.x;
+                const screenY = this.getScreenY();
+                const scale = this.scale || 1;
+
+                // Sprite desenhado centralizado no X e "ancorado" no chão pelo screenY
+                const halfW = (this.w || 40) / 2;
+                const top = screenY - (70 * scale) - 10;
+                const bottom = screenY + (12 * scale);
+
+                return (worldX >= sx - halfW - 10 && worldX <= sx + halfW + 10 &&
+                        worldY >= top && worldY <= bottom);
+            }
+        }
+
+        class Player extends Entity {
+            constructor() {
+                super(200, 350, "Player");
+                this.targetX = null;
+                this.targetZ = null;
+                this.targetEnemy = null;
+                this.speed = 6.0; // MUITO MAIS RÁPIDO
+                this.attackRange = 70;
+                this.attackCooldown = 0;
+                this.attackType = 'PUNCH';
+            }
+
+            update() {
+                if (this.attackCooldown > 0) this.attackCooldown--;
+
+                if (this.state === 'ATTACK') {
+                    if (this.attackCooldown === 0) this.state = 'IDLE';
+                    return;
+                }
+
+                // 1. Perseguir Inimigo
+                if (this.targetEnemy) {
+                    if (this.targetEnemy.state === 'DEAD') {
+                        this.targetEnemy = null;
+                        this.state = 'IDLE';
+                        return;
+                    }
+
+                    const dx = this.targetEnemy.x - this.x;
+                    const dz = this.targetEnemy.z - this.z;
+                    const dist = Math.sqrt(dx*dx + dz*dz);
+
+                    // Chegou perto? BATE!
+                    if (dist < this.attackRange && Math.abs(dz) < 20) {
+                        this.attack(this.targetEnemy);
+                    } else {
+                        this.moveTowards(this.targetEnemy.x, this.targetEnemy.z, dist);
+                    }
+                } 
+                // 2. Andar até Ponto
+                else if (this.targetX !== null && this.targetZ !== null) {
+                    const dx = this.targetX - this.x;
+                    const dz = this.targetZ - this.z;
+                    const dist = Math.sqrt(dx*dx + dz*dz);
+
+                    if (dist < 10) {
+                        this.targetX = null;
+                        this.targetZ = null;
+                        this.state = 'IDLE';
+                    } else {
+                        this.moveTowards(this.targetX, this.targetZ, dist);
+                    }
+                } else {
+                    this.state = 'IDLE';
+                }
+            }
+
+            moveTowards(tx, tz, dist) {
+                this.state = 'WALK';
+                const dx = tx - this.x;
+                const dz = tz - this.z;
+                
+                this.facing = dx > 0 ? 1 : -1;
+                
+                // Normaliza o vetor e aplica velocidade
+                this.x += (dx / dist) * this.speed;
+                this.z += (dz / dist) * (this.speed * 0.8);
+
+                // Limites do Mundo (Cenário maior)
+                if (this.x < 20) this.x = 20;
+                if (this.x > WORLD_WIDTH - 20) this.x = WORLD_WIDTH - 20;
+                if (this.z < GROUND_Y_MIN) this.z = GROUND_Y_MIN;
+                if (this.z > GROUND_Y_MAX) this.z = GROUND_Y_MAX;
+            }
+
+            attack(enemy) {
+                this.state = 'ATTACK';
+                this.attackCooldown = 15; // Ataque rápido
+                this.targetX = null;
+                this.targetZ = null;
+                this.attackType = Math.random() > 0.5 ? 'PUNCH' : 'KICK';
+
+                // Aplica dano no frame certo
+                setTimeout(() => {
+                    if (enemy.state !== 'DEAD') {
+                        enemy.takeDamage(25);
+                        game.addParticle(enemy.x, enemy.getScreenY() - 40, '#ff0000', 'hit');
+                        game.screenshake = 5;
+                    }
+                }, 100);
+            }
+
+            draw(ctx) {
+                const screenY = this.getScreenY();
+                
+                // Marcador de destino
+                if (this.targetX !== null && !this.targetEnemy) {
+                    ctx.strokeStyle = '#0f0';
+                    ctx.beginPath();
+                    ctx.arc(this.targetX, this.targetZ, 5 + (Date.now() % 500) / 20, 0, Math.PI*2);
+                    ctx.stroke();
+                }
+
+                ctx.save();
+                ctx.translate(this.x, screenY);
+                ctx.scale(this.facing, 1);
+
+                if (this.state === 'ATTACK') {
+                    // --- ANIMAÇÃO DE ATAQUE AVANÇADA (Desenho Manual) ---
+                    
+                    // 1. Cabeça e Tronco (Comum)
+                    ctx.translate(10, 0); // Avança corpo
+                    
+                    // Perna de apoio (Trás)
+                    ctx.fillStyle = '#1a237e'; // Azul calça
+                    ctx.fillRect(-10, -30, 10, 30); 
+
+                    // Tronco
+                    ctx.fillStyle = '#fff';
+                    ctx.fillRect(-10, -55, 20, 25);
+                    
+                    // Cabeça + Bandana
+                    ctx.fillStyle = '#ffccbc';
+                    ctx.fillRect(-6, -68, 14, 13);
+                    ctx.fillStyle = '#d50000';
+                    ctx.fillRect(-6, -70, 14, 4); // Bandana
+                    ctx.fillRect(-14, -68, 8, 4); // Fita voando pra tras
+
+                    if (this.attackType === 'PUNCH') {
+                        // Pernas (Base)
+                        ctx.fillStyle = '#1a237e';
+                        ctx.fillRect(5, -30, 10, 30); // Perna frente
+
+                        // Braço Esticado (SOCO)
+                        ctx.fillStyle = '#ffccbc';
+                        ctx.fillRect(10, -55, 25, 10); // Braço
+                        ctx.fillStyle = '#d50000'; // Luva
+                        ctx.fillRect(35, -57, 12, 14); // Punho grande
+
+                    } else {
+                        // CHUTE (Perna levantada)
+                        
+                        // Braços (Guarda)
+                        ctx.fillStyle = '#ffccbc';
+                        ctx.fillRect(0, -50, 15, 15);
+                        ctx.fillStyle = '#d50000';
+                        ctx.fillRect(10, -50, 10, 10);
+
+                        // Perna Chutando (Rotacionada e levantada)
+                        ctx.save();
+                        ctx.translate(5, -40); // Pivô no quadril
+                        ctx.rotate(-45 * Math.PI / 180); // Levanta 45 graus
+                        ctx.fillStyle = '#1a237e';
+                        ctx.fillRect(0, 0, 35, 12); // Coxa/Perna esticada
+                        
+                        // Pé/Sola (Achatado visualmente)
+                        ctx.fillStyle = '#111'; 
+                        ctx.fillRect(35, -2, 10, 16); 
+                        ctx.restore();
+                    }
+
+                } else if (this.state === 'WALK') {
+                    // Caminhada com 2 frames (mais natural)
+                    const step = Math.floor(Date.now() / 90) % 2;
+                    const bob = Math.sin(Date.now() / 80) * 2;
+                    ctx.drawImage(playerSprites.walk[step], -20, -70 + bob, 40, 70);
+                } else {
+                    // Idle com "respiração" leve
+                    const breathe = Math.sin(Date.now() / 250) * 1.5;
+                    ctx.drawImage(playerSprites.idle, -20, -70 + breathe, 40, 70);
+                }
+
+                ctx.restore();
+            }
+        }
+
+        class Enemy extends Entity {
+            constructor(x, z, name, seedOrAppearance) {
+                            super(x, z, name);
+                            this.state = 'IDLE';
+                            this.speed = 3.0; // Inimigos mais rápidos também
+
+                            // Espaçamento/posicionamento (pra não virar 1 boneco só)
+                            this.behindDist = 120 + Math.random() * 180; // quão atrás do player ele tenta ficar
+                            this.laneOffset = (Math.random() - 0.5) * 160; // variação no Z (profundidade)
+                            this.personalSpace = 70; // distância mínima entre inimigos
+
+                            // Visual procedural (roupas/cabelos/peles/tipos) via seed
+                            let appearance = null;
+                            if (seedOrAppearance && typeof seedOrAppearance === 'object') {
+                                appearance = seedOrAppearance;
+                            } else if (typeof seedOrAppearance === 'number' && isFinite(seedOrAppearance)) {
+                                appearance = makeEnemyAppearance(seedOrAppearance);
+                            } else {
+                                const salt = Date.now().toString(36) + "::" + Math.random().toString(36).slice(2);
+                                appearance = makeEnemyAppearance(`${name}::${seedOrAppearance || ''}::${salt}`);
+                            }
+
+                            this.appearance = appearance;
+                            this.seed = appearance.seed;
+                            this.scale = appearance.scale || 1;
+
+                            // Hitbox e dimensões acompanham a escala (crianças menores etc)
+                            this.w = 40 * this.scale;
+                            this.h = 80 * this.scale;
+
+                            this.sprites = getEnemySprites(appearance);
+                            this.animSeed = (appearance.seed % 10000);
+                        }
+
+
+
+            update() {
+                if (this.state === 'DEAD') return;
+
+                // Mantém o knockback, mas ainda deixa o inimigo se reorganizar depois
+                if (this.state === 'HURT') {
+                    this.x -= this.facing * 2;
+                    if (Math.random() < 0.1) this.state = 'IDLE';
+                    // não dá return: ainda aplica espaçamento e limites
+                }
+
+                const player = game.player;
+
+                // --- REGRA: inimigo SEMPRE vem por trás do player ---
+                // "Atrás" = lado oposto da direção que o player está virado.
+                const behindSign = -(player.facing || 1);
+                let desiredX = player.x + behindSign * this.behindDist;
+                let desiredZ = player.z + this.laneOffset;
+
+                // Mantém dentro do chão
+                if (desiredZ < GROUND_Y_MIN) desiredZ = GROUND_Y_MIN;
+                if (desiredZ > GROUND_Y_MAX) desiredZ = GROUND_Y_MAX;
+
+                // Orientação visual: olha para o player
+                this.facing = (player.x - this.x) > 0 ? 1 : -1;
+
+                // Distância real até o player (para ataque)
+                const pdx = player.x - this.x;
+                const pdz = player.z - this.z;
+                const pDist = Math.sqrt(pdx*pdx + pdz*pdz);
+
+                if (pDist <= 55) {
+                    this.state = 'IDLE';
+                    if (Math.random() < 0.03) {
+                        this.state = 'ATTACK';
+                        setTimeout(() => { if (this.state === 'ATTACK') this.state = 'IDLE'; }, 400);
+                    }
+                } else {
+                    // Movimento constante (sem aquela loteria de 20%)
+                    const dx = desiredX - this.x;
+                    const dz = desiredZ - this.z;
+                    const dist = Math.sqrt(dx*dx + dz*dz) || 1;
+
+                    this.state = 'WALK';
+                    this.x += (dx / dist) * this.speed;
+                    this.z += (dz / dist) * (this.speed * 0.7);
+                }
+
+                // --- ESPAÇAMENTO: evita inimigos empilhados ---
+                for (let other of game.enemies) {
+                    if (other === this || other.state === 'DEAD') continue;
+                    const ox = this.x - other.x;
+                    const oz = this.z - other.z;
+                    const d2 = ox*ox + oz*oz;
+                    const min = this.personalSpace;
+                    if (d2 > 0 && d2 < (min*min)) {
+                        const d = Math.sqrt(d2);
+                        const push = (min - d) / min; // 0..1
+                        // empurra mais no X e um pouco no Z
+                        this.x += (ox / d) * push * 8;
+                        this.z += (oz / d) * push * 6;
+                    }
+                }
+
+                // Garantia extra: nunca passar para "frente" do player
+                if ((player.facing || 1) === 1 && this.x > player.x - 25) this.x = player.x - 25;
+                if ((player.facing || 1) === -1 && this.x < player.x + 25) this.x = player.x + 25;
+
+                // Limites Z e X
+                if (this.z < GROUND_Y_MIN) this.z = GROUND_Y_MIN;
+                if (this.z > GROUND_Y_MAX) this.z = GROUND_Y_MAX;
+                if (this.x < 0) this.x = 0;
+                if (this.x > WORLD_WIDTH) this.x = WORLD_WIDTH;
+            }
+
+            takeDamage(amount) {
+                this.hp -= amount;
+                this.state = 'HURT';
+                this.x -= this.facing * 10;
+
+                if (this.hp <= 0) {
+                    this.state = 'DEAD';
+                    game.score += 500;
+                    document.getElementById('score').innerText = game.score;
+                    
+                    // Kill Count logic
+                    killCount++;
+                    document.getElementById('kill-count').innerText = killCount;
+                    
+                    game.addParticle(this.x, this.getScreenY() - 40, '#fff', 'explosion');
+                }
+            }
+
+            draw(ctx) {
+                            const set = this.sprites || getEnemySprites(this.appearance || makeEnemyAppearance(this.seed || this.name));
+                            const s = this.scale || 1;
+
+                            if (this.state === 'DEAD') {
+                                ctx.globalAlpha = 0.5;
+                                ctx.save();
+                                ctx.translate(this.x, this.getScreenY());
+                                ctx.rotate(Math.PI / 2);
+                                ctx.drawImage(set.idle, -20 * s, -70 * s, 40 * s, 70 * s);
+                                ctx.restore();
+                                ctx.globalAlpha = 1.0;
+                                return;
+                            }
+
+                            const screenY = this.getScreenY();
+
+                            if (game.player.targetEnemy === this) {
+                                ctx.strokeStyle = '#f00';
+                                ctx.lineWidth = 2;
+                                ctx.beginPath();
+                                ctx.ellipse(this.x, this.z, 25 * s, 10 * s, 0, 0, Math.PI * 2);
+                                ctx.stroke();
+                            }
+
+                            // Nome do PDF
+                            ctx.fillStyle = '#fff';
+                            ctx.font = `bold ${Math.max(9, Math.round(10 * s))}px sans-serif`;
+                            ctx.textAlign = 'center';
+                            ctx.fillText(this.name, this.x, screenY - (85 * s));
+
+                            // Barra HP
+                            const barW = 40 * s;
+                            const barH = Math.max(3, 4 * s);
+                            ctx.fillStyle = '#333';
+                            ctx.fillRect(this.x - barW / 2, screenY - (80 * s), barW, barH);
+                            ctx.fillStyle = '#f44336';
+                            ctx.fillRect(this.x - barW / 2, screenY - (80 * s), barW * (this.hp / 100), barH);
+
+                            ctx.save();
+                            ctx.translate(this.x, screenY);
+                            ctx.scale(this.facing, 1);
+
+                            if (this.state === 'ATTACK') {
+                                // Ataque do inimigo: base + soco simples (não precisa ser Hollywood)
+                                ctx.drawImage(set.idle, -15 * s, -70 * s, 40 * s, 70 * s);
+                                ctx.fillStyle = '#212121';
+                                ctx.fillRect(15 * s, -45 * s, 15 * s, 6 * s);
+                            } else if (this.state === 'WALK') {
+                                // Caminhada com frames alternando
+                                const step = Math.floor((Date.now() + this.animSeed) / 110) % 2;
+                                const bob = Math.sin((Date.now() + this.animSeed) / 90) * (2 * s);
+                                ctx.drawImage(set.walk[step], -20 * s, -70 * s + bob, 40 * s, 70 * s);
+                            } else {
+                                // Idle com leve respiração
+                                const breathe = Math.sin((Date.now() + this.animSeed) / 250) * (1.2 * s);
+                                ctx.drawImage(set.idle, -20 * s, -70 * s + breathe, 40 * s, 70 * s);
+                            }
+
+                            // Flash vermelho ao tomar dano
+                            if (this.state === 'HURT') {
+                                ctx.globalCompositeOperation = 'source-atop';
+                                ctx.fillStyle = 'rgba(255,0,0,0.45)';
+                                ctx.fillRect(-28 * s, -78 * s, 56 * s, 86 * s);
+                                ctx.globalCompositeOperation = 'source-over';
+                            }
+
+                            ctx.restore();
+                        }
+
+
+        }
+
+        class Particle {
+            constructor(x, y, color, type) {
+                this.x = x;
+                this.y = y;
+                this.color = color;
+                this.type = type;
+                this.life = 30;
+                this.vx = (Math.random() - 0.5) * 10;
+                this.vy = (Math.random() - 0.5) * 10;
+                this.size = Math.random() * 6 + 2;
+            }
+            update() {
+                this.x += this.vx;
+                this.y += this.vy;
+                this.life--;
+                this.size *= 0.9;
+            }
+            draw(ctx) {
+                ctx.fillStyle = this.color;
+                if (this.type === 'hit') {
+                    // Star shape simple
+                    ctx.fillRect(this.x, this.y, this.size, this.size);
+                } else {
+                    ctx.beginPath();
+                    ctx.arc(this.x, this.y, this.size, 0, Math.PI*2);
+                    ctx.fill();
+                }
+            }
+        }
+
+        class Game {
+            constructor() {
+                this.player = new Player();
+                this.enemies = [];
+                this.particles = [];
+                this.score = 0;
+                this.screenshake = 0;
+                this.bgCity = [];
+                
+                // Gerar Cidade Larga (2500px)
+                for(let x=0; x<WORLD_WIDTH; x+=60) {
+                     this.bgCity.push({
+                         x: x,
+                         w: 50 + Math.random()*30,
+                         h: 100 + Math.random()*200,
+                         windows: Math.random() > 0.5
+                     });
+                }
+            }
+
+            spawnEnemy(name) {
+                // Spawn SEMPRE atrás do player e com espaçamento pra não nascer grudado.
+                const behindSign = -(this.player.facing || 1);
+                const minDist = 140; // distância mínima entre inimigos no spawn
+
+                let spawnX = this.player.x + behindSign * (520 + Math.random() * 220);
+                let spawnZ = this.player.z + (Math.random() - 0.5) * 220;
+
+                // Clamp básico
+                if (spawnX < 30) spawnX = 30;
+                if (spawnX > WORLD_WIDTH - 30) spawnX = WORLD_WIDTH - 30;
+                if (spawnZ < GROUND_Y_MIN) spawnZ = GROUND_Y_MIN;
+                if (spawnZ > GROUND_Y_MAX) spawnZ = GROUND_Y_MAX;
+
+                // Tenta achar um ponto que não colida com os já existentes
+                for (let tries = 0; tries < 12; tries++) {
+                    let ok = true;
+                    for (let e of this.enemies) {
+                        if (e.state === 'DEAD') continue;
+                        const dx = e.x - spawnX;
+                        const dz = e.z - spawnZ;
+                        if ((dx*dx + dz*dz) < (minDist*minDist)) {
+                            ok = false;
+                            break;
+                        }
+                    }
+                    if (ok) break;
+
+                    // Ajusta levemente e tenta de novo
+                    spawnX = this.player.x + behindSign * (520 + Math.random() * 260) + (Math.random() - 0.5) * 120;
+                    spawnZ = this.player.z + (Math.random() - 0.5) * 260;
+
+                    if (spawnX < 30) spawnX = 30;
+                    if (spawnX > WORLD_WIDTH - 30) spawnX = WORLD_WIDTH - 30;
+                    if (spawnZ < GROUND_Y_MIN) spawnZ = GROUND_Y_MIN;
+                    if (spawnZ > GROUND_Y_MAX) spawnZ = GROUND_Y_MAX;
+                }
+
+                this.enemies.push(new Enemy(spawnX, spawnZ, name));
+            }
+
+            addParticle(x, y, color, type) {
+                for(let i=0; i<6; i++) {
+                    this.particles.push(new Particle(x, y, color, type));
+                }
+            }
+
+            handleInput(screenX, screenY) {
+                // Converter Click da Tela -> Coordenada do Mundo
+                // WorldX = ScreenX + CameraX
+                const worldX = screenX + cameraX;
+                const worldZ = screenY; // Y da tela é o Z do chão
+
+                // 1. Checar clique em inimigo (Z-order inverso)
+                const sortedEnemies = [...this.enemies].sort((a, b) => b.z - a.z);
+                
+                let clickedEnemy = null;
+                for (let enemy of sortedEnemies) {
+                    if (enemy.state !== 'DEAD' && enemy.containsPoint(worldX, worldZ)) {
+                        clickedEnemy = enemy;
+                        break;
+                    }
+                }
+
+                if (clickedEnemy) {
+                    this.player.targetEnemy = clickedEnemy;
+                    this.player.targetX = null;
+                    this.player.targetZ = null;
+                    this.addParticle(clickedEnemy.x, clickedEnemy.getScreenY() - 40, '#f00', 'ui');
+                } else {
+                    // 2. Chão
+                    let targetZ = worldZ;
+                    if (targetZ < GROUND_Y_MIN) targetZ = GROUND_Y_MIN;
+                    if (targetZ > GROUND_Y_MAX) targetZ = GROUND_Y_MAX;
+                    
+                    this.player.targetX = worldX;
+                    this.player.targetZ = targetZ;
+                    this.player.targetEnemy = null;
+                    this.addParticle(worldX, targetZ, '#0f0', 'ui');
+                }
+            }
+
+            update() {
+                if (this.screenshake > 0) this.screenshake--;
+
+                this.player.update();
+                
+                // Camera Logic: Seguir o player, mas sem sair do mundo
+                let targetCamX = this.player.x - canvas.width / 2;
+                if (targetCamX < 0) targetCamX = 0;
+                if (targetCamX > WORLD_WIDTH - canvas.width) targetCamX = WORLD_WIDTH - canvas.width;
+                
+                // Suavização da câmera
+                cameraX += (targetCamX - cameraX) * 0.1;
+
+                // Sort Z para desenho
+                this.enemies.sort((a, b) => a.z - b.z);
+                
+                this.enemies.forEach(e => e.update());
+                this.enemies = this.enemies.filter(e => !(e.state === 'DEAD' && Math.random() < 0.005));
+
+                this.particles.forEach(p => p.update());
+                this.particles = this.particles.filter(p => p.life > 0);
+            }
+
+            draw() {
+                // Limpa
+                ctx.fillStyle = '#000';
+                ctx.fillRect(0, 0, canvas.width, canvas.height);
+
+                ctx.save();
+                
+                // Screenshake afeta tudo
+                if (this.screenshake > 0) {
+                    const dx = (Math.random() - 0.5) * this.screenshake;
+                    const dy = (Math.random() - 0.5) * this.screenshake;
+                    ctx.translate(dx, dy);
+                }
+
+                // --- CAMADA ESTÁTICA (Céu Parallax leve) ---
+                let skyGrad = ctx.createLinearGradient(0, 0, 0, GROUND_Y_MIN);
+                skyGrad.addColorStop(0, "#020024");
+                skyGrad.addColorStop(1, "#4527a0");
+                ctx.fillStyle = skyGrad;
+                ctx.fillRect(0, 0, canvas.width, GROUND_Y_MIN);
+                
+                // Lua (Segue a camera devagar -> Parallax)
+                ctx.fillStyle = "#ffeb3b";
+                ctx.shadowColor = "#ffeb3b";
+                ctx.shadowBlur = 20;
+                ctx.beginPath();
+                ctx.arc(700 - (cameraX * 0.05), 80, 40, 0, Math.PI*2);
+                ctx.fill();
+                ctx.shadowBlur = 0;
+
+                // --- CAMADA DO MUNDO (Aplica Câmera) ---
+                ctx.translate(-cameraX, 0);
+
+                // Prédios (Background)
+                this.bgCity.forEach(b => {
+                    // Check de visibilidade simples
+                    if (b.x + b.w > cameraX && b.x < cameraX + canvas.width) {
+                        ctx.fillStyle = "#1a1a2e";
+                        ctx.fillRect(b.x, GROUND_Y_MIN - b.h, b.w, b.h);
+                        if (b.windows) {
+                            ctx.fillStyle = "#fbc02d";
+                            ctx.fillRect(b.x + 10, GROUND_Y_MIN - b.h + 20, 5, 5);
+                            ctx.fillRect(b.x + 20, GROUND_Y_MIN - b.h + 50, 5, 5);
+                        }
+                    }
+                });
+
+                // Rua
+                let streetGrad = ctx.createLinearGradient(0, GROUND_Y_MIN, 0, canvas.height);
+                streetGrad.addColorStop(0, "#212121");
+                streetGrad.addColorStop(1, "#000");
+                ctx.fillStyle = streetGrad;
+                ctx.fillRect(cameraX, GROUND_Y_MIN, canvas.width, canvas.height); // Desenha onde a camera ta
+
+                // Linhas da Rua (Fixo no mundo)
+                ctx.strokeStyle = "#444";
+                ctx.setLineDash([40, 40]);
+                ctx.lineWidth = 2;
+                ctx.beginPath();
+                ctx.moveTo(0, (GROUND_Y_MIN + GROUND_Y_MAX)/2);
+                ctx.lineTo(WORLD_WIDTH, (GROUND_Y_MIN + GROUND_Y_MAX)/2);
+                ctx.stroke();
+                ctx.setLineDash([]);
+
+                // Postes (Fixo no mundo)
+                for(let lx=100; lx<WORLD_WIDTH; lx+=300) {
+                    if (lx > cameraX - 100 && lx < cameraX + canvas.width + 100) {
+                        ctx.fillStyle = "#111";
+                        ctx.fillRect(lx, GROUND_Y_MIN - 150, 6, 150);
+                        // Luz
+                        ctx.fillStyle = "rgba(255, 235, 59, 0.1)";
+                        ctx.beginPath();
+                        ctx.arc(lx+3, GROUND_Y_MIN - 150, 70, 0, Math.PI*2);
+                        ctx.fill();
+                        ctx.fillStyle = "#ffeb3b";
+                        ctx.fillRect(lx-2, GROUND_Y_MIN - 150, 10, 5);
+                    }
+                }
+
+                // ENTIDADES
+                const allEntities = [...this.enemies, this.player];
+                allEntities.sort((a, b) => a.z - b.z);
+
+                allEntities.forEach(e => e.draw(ctx));
+
+                // Particulas
+                this.particles.forEach(p => p.draw(ctx));
+
+                ctx.restore();
+            }
+        }
+
+        const game = new Game();
+
+        // --- INPUT ---
+        function getScale() {
+            const rect = canvas.getBoundingClientRect();
+            return {
+                x: canvas.width / rect.width,
+                y: canvas.height / rect.height,
+                rect: rect
+            };
+        }
+
+        canvas.addEventListener('mousedown', e => {
+            const s = getScale();
+            const x = (e.clientX - s.rect.left) * s.x;
+            const y = (e.clientY - s.rect.top) * s.y;
+            game.handleInput(x, y);
+        });
+        
+        canvas.addEventListener('touchstart', e => {
+            e.preventDefault();
+            const s = getScale();
+            const touch = e.touches[0];
+            const x = (touch.clientX - s.rect.left) * s.x;
+            const y = (touch.clientY - s.rect.top) * s.y;
+            game.handleInput(x, y);
+        });
+
+        // --- SISTEMA ---
+        function resetKills() {
+            killCount = 0;
+            document.getElementById('kill-count').innerText = killCount;
+        }
+
+        document.getElementById('pdf-upload').addEventListener('change', (e) => {
+            const files = e.target.files;
+            if (files.length > 0) {
+                for (let i = 0; i < files.length; i++) {
+                    game.spawnEnemy(files[i].name);
+                }
+                // Feedback visual que adicionou
+                game.screenshake = 5;
+            }
+        });
+
+        window.saveGame = function() {
+            const gameState = {
+                score: game.score,
+                kills: killCount,
+                player: { x: game.player.x, z: game.player.z },
+                enemies: game.enemies.map(e => ({
+                    name: e.name, x: e.x, z: e.z, hp: e.hp,
+                    seed: (typeof e.seed === 'number' ? e.seed : (e.appearance && typeof e.appearance.seed === 'number' ? e.appearance.seed : undefined))
+                }))
+            };
+            const dataStr = "data:text/json;charset=utf-8," + encodeURIComponent(JSON.stringify(gameState));
+            const a = document.createElement('a');
+            a.href = dataStr; a.download = "streets_save.json";
+            document.body.appendChild(a); a.click(); a.remove();
+        };
+
+        document.getElementById('json-upload').addEventListener('change', (e) => {
+            const file = e.target.files[0];
+            if (!file) return;
+            const reader = new FileReader();
+            reader.onload = function(event) {
+                try {
+                    const state = JSON.parse(event.target.result);
+                    game.score = state.score;
+                    document.getElementById('score').innerText = game.score;
+                    
+                    killCount = state.kills || 0;
+                    document.getElementById('kill-count').innerText = killCount;
+
+                    game.player.x = state.player.x;
+                    game.player.z = state.player.z;
+                    game.enemies = [];
+                    state.enemies.forEach(e => {
+                        let seed = e.seed;
+                        if (seed == null && e.appearance && typeof e.appearance.seed === 'number') seed = e.appearance.seed;
+                        // compat: saves antigos com variant/v
+                        if (seed == null && typeof e.v === 'number') seed = (((e.v + 1) * 2654435761) >>> 0);
+                        if (seed == null && typeof e.variant === 'number') seed = (((e.variant + 1) * 2654435761) >>> 0);
+
+                        const enemy = new Enemy(e.x, e.z, e.name, seed);
+                        enemy.hp = e.hp;
+                        game.enemies.push(enemy);
+                    });
+                } catch(err) { alert("Erro no save"); }
+            };
+            reader.readAsText(file);
+        });
+
+        // --- BRIDGE (postMessage do painel principal) ---
+        window.fightSpawnFighter = function(label) {
+            try {
+                game.spawnEnemy(String(label || 'Guia'));
+                game.screenshake = 5;
+            } catch (e) {}
+        };
+
+        window.fightReset = function() {
+            try {
+                killCount = 0;
+                document.getElementById('kill-count').innerText = killCount;
+                game.score = 0;
+                document.getElementById('score').innerText = game.score;
+                game.enemies = [];
+                game.particles = [];
+                game.player.x = 200;
+                game.player.z = 350;
+                cameraX = 0;
+                game.screenshake = 5;
+            } catch (e) {}
+        };
+
+        window.addEventListener('message', (event) => {
+            const d = event && event.data ? event.data : null;
+            if (!d || typeof d !== 'object') return;
+            if (d.type === 'spawn') {
+                window.fightSpawnFighter(d.label);
+            } else if (d.type === 'reset') {
+                window.fightReset();
+            }
+        });
+
+        function gameLoop() {
+            game.update();
+            game.draw();
+            requestAnimationFrame(gameLoop);
+        }
+        gameLoop();
+
+    </script>
+</body>
+</html>
